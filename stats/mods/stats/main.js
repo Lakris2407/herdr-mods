@@ -147,8 +147,10 @@ export default class Stats extends View {
     // panel "Refreshing…" for good, with Refresh disabled. Give up after LOAD_MS; a load that ends
     // later is ignored, because only the newest one may change the panel.
     const ticket = this.ticket = (this.ticket ?? 0) + 1;
-    cx.timer.after(LOAD_MS, (cx) => {
-      if (ticket !== this.ticket || !this.loading) return;
+    const deadline = Date.now() + LOAD_MS;
+    const isCurrent = () => ticket === this.ticket;
+    const watchdog = cx.timer.after(LOAD_MS, (cx) => {
+      if (!isCurrent() || !this.loading) return;
       this.ticket++;
       this.loading = false;
       this.error = plainError("Loading timed out");
@@ -156,12 +158,18 @@ export default class Stats extends View {
     });
     cx.spawn(async (cx) => {
       try {
-        const raw = await loadRaw();
-        if (ticket !== this.ticket) return;
+        const raw = await loadRaw(undefined, undefined, { deadline, isCurrent });
+        if (!isCurrent()) return;
         this.cache = { at: Date.now(), stats: buildStats(raw) };
         setShared(CACHE, this.cache);
-      } catch (e) { if (ticket === this.ticket) this.error = plainError(e.message ?? e); }
-      finally { if (ticket === this.ticket) { this.loading = false; cx.notify(); } }
+      } catch (e) { if (isCurrent()) this.error = plainError(e?.message ?? e); }
+      finally {
+        if (isCurrent()) {
+          watchdog.cancel();
+          this.loading = false;
+          cx.notify();
+        }
+      }
     });
     cx.notify();
   }
