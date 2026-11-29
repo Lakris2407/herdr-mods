@@ -203,7 +203,7 @@ export function change(now, before, { format = num, words = COUNT_WORDS } = {}) 
 export function plainError(message) {
   const m = String(message ?? "").trim();
   if (/rate limit/i.test(m)) return "GitHub's API limit is used up for now. Refresh again in a few minutes.";
-  if (/could not resolve|connection|timed? ?out|network|EOF|ENOTFOUND|ECONNRESET/i.test(m))
+  if (/could not resolve|connection|timed? ?out|took longer than .* and was stopped|network|EOF|ENOTFOUND|ECONNRESET/i.test(m))
     return "Couldn't reach GitHub. Check the network, then refresh.";
   if (/^gh is not installed|^Run gh auth login|is not valid JSON$/.test(m)) return m;
   return m ? `GitHub returned an error: ${m}` : "Couldn't load your numbers. Refresh to try again.";
