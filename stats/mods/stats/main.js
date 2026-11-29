@@ -11,7 +11,7 @@ import { posterHero, posterCard, posterTitle } from "./poster.js";
 import { readable, isLight, roles } from "./colors.js";
 
 // A minute's tick keeps "updated 5m ago" true and reloads once the numbers are 30 minutes old.
-const CACHE = "stats.v5", STALE = 30 * 60000, TICK = 60000;
+const CACHE = "stats.v5", STALE = 30 * 60000, TICK = 60000, LOAD_MS = 3 * 60000;
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 // Claude and Codex differ in lightness as well as hue, so the split still reads without color vision:
 // a dark orange and, on a dark card, a light blue (a dark blue on a light card).
@@ -143,13 +143,25 @@ export default class Stats extends View {
     if (this.demo) { this.cache = { at: Date.now(), stats: buildStats(demoRaw()) }; cx.notify(); return; }
     if (this.loading) return;
     this.loading = true; this.error = null;
+    // A `gh` call that never returns (a network change, the Mac waking from sleep) would keep the
+    // panel "Refreshing…" for good, with Refresh disabled. Give up after LOAD_MS; a load that ends
+    // later is ignored, because only the newest one may change the panel.
+    const ticket = this.ticket = (this.ticket ?? 0) + 1;
+    cx.timer.after(LOAD_MS, (cx) => {
+      if (ticket !== this.ticket || !this.loading) return;
+      this.ticket++;
+      this.loading = false;
+      this.error = plainError("Loading timed out");
+      cx.notify();
+    });
     cx.spawn(async (cx) => {
       try {
         const raw = await loadRaw();
+        if (ticket !== this.ticket) return;
         this.cache = { at: Date.now(), stats: buildStats(raw) };
         setShared(CACHE, this.cache);
-      } catch (e) { this.error = plainError(e.message ?? e); }
-      finally { this.loading = false; cx.notify(); }
+      } catch (e) { if (ticket === this.ticket) this.error = plainError(e.message ?? e); }
+      finally { if (ticket === this.ticket) { this.loading = false; cx.notify(); } }
     });
     cx.notify();
   }

@@ -14,7 +14,7 @@ async function loadConfig() {
   return { logins, workBranch: file.workBranch ?? {} };
 }
 
-const DAY = 86400000, AI_DAYS = 31;
+const DAY = 86400000, AI_DAYS = 31, GH_MS = 60000;
 const PR_FIELDS = "number state createdAt mergedAt closedAt headRefName baseRefName repository{nameWithOwner}";
 const AI_FIELDS = "body commits(last:15){nodes{commit{message}}}";
 const OPEN_FIELDS = "number createdAt isDraft reviewDecision headRefName baseRefName repository{nameWithOwner} commits(last:1){nodes{commit{statusCheckRollup{state}}}}";
@@ -22,9 +22,9 @@ const OPEN_FIELDS = "number createdAt isDraft reviewDecision headRefName baseRef
 async function graphql(query, vars = {}) {
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [k, v] of Object.entries(vars)) if (v != null) args.push("-f", `${k}=${v}`);
-  let r = await exec("gh", args).catch((e) => ({ code: -1, stderr: String(e) }));
+  let r = await exec("gh", args, { timeout: GH_MS }).catch((e) => ({ code: -1, stderr: String(e) }));
   // Apps started from the Dock can miss Homebrew on PATH: try its arm64 prefix.
-  if (r.code === -1) r = await exec("/opt/homebrew/bin/gh", args).catch((e) => ({ code: -1, stderr: String(e) }));
+  if (r.code === -1) r = await exec("/opt/homebrew/bin/gh", args, { timeout: GH_MS }).catch((e) => ({ code: -1, stderr: String(e) }));
   if (r.code === -1) throw new Error("gh is not installed: run brew install gh, then gh auth login, in a terminal");
   if (r.code !== 0) {
     const msg = (r.stderr || r.stdout || "").trim().split("\n")[0];
