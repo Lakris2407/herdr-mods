@@ -114,7 +114,7 @@ Nothing is built in; the mod reads only what this file lists.
 | Key | What it does |
 |---|---|
 | `repos` | GitHub repos whose Actions jobs to watch. `short` is the tag on each job; `color` a theme color name (`ansi0`..`ansi15`, `accent`, ...). |
-| `machines` | One card each. `ssh` (optional) reads the load. `runners` are GitHub runner names on that machine. `listeners` (optional, needs `ssh`) maps a runner name to its runner folder, `{ "web-mini-1": "/Users/ci/actions-runner/" }`: the runner is online while a `Runner.Listener` runs from that folder. `lanes` is the machine's name in the lanes `status` output. Runners no machine lists go under "Other runners". |
+| `machines` | One card each, two cards to a row in this order; a machine with more than 4 slots, or one left over, takes a row and lists its slots in two columns. `ssh` (optional) reads the load. `runners` are GitHub runner names on that machine. `listeners` (optional, needs `ssh`) maps a runner name to its runner folder, `{ "web-mini-1": "/Users/ci/actions-runner/" }`: the runner is online while a `Runner.Listener` runs from that folder. `lanes` is the machine's name in the lanes `status` output. Runners no machine lists go under "Other runners". |
 | `labels` | Extra job labels that mean "runs on my runners", for jobs that do not ask for `self-hosted`. |
 | `lanes` | Optional lock-based runner, below. |
 | `waitAlertMinutes` | Toast when a job waits this long (default 5). |
