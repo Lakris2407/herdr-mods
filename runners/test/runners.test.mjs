@@ -430,3 +430,12 @@ test("a completed rerun is refreshed before new runs fill the backfill budget", 
   assert.deepEqual(reads, [13]);
   assert.equal(Object.keys(next.done).length, 9);
 });
+
+test("machine cards pair up, and a big machine or one left over takes a row alone", () => {
+  const m = (name, n) => ({ name, runners: Array.from({ length: n }, (_, i) => ({ name: `${name}-${i}` })) });
+  const rows = (list) => model.machineRows(list).map((row) => row.map((x) => x.name));
+  assert.deepEqual(rows([m("box", 10), m("kris", 5), m("claws", 2), m("mac", 3)]), [["box"], ["kris"], ["claws", "mac"]]);
+  // Small machines pair in config order, also across a big one between them.
+  assert.deepEqual(rows([m("a", 2), m("box", 8), m("b", 1), m("c", 3)]), [["a", "b"], ["box"], ["c"]]);
+  assert.deepEqual(rows([]), []);
+});
