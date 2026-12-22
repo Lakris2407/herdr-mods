@@ -375,6 +375,12 @@ test("a slot parked while its machine recovers is in no toast", () => {
   r = model.offlineNews(down(), m({ a: "online", b: "offline" }), 70000);
   r = model.offlineNews(r.state, m({ a: "online" }), 80000);
   assert.deepEqual(r.posts, [{ kind: "back", machine: "Box", names: ["a"] }]);
+  // b is parked as a drops again: nothing is back until a is, and then only a is named.
+  r = model.offlineNews(down(), m({ a: "online", b: "offline" }), 70000);
+  r = model.offlineNews(r.state, m({ a: "offline" }), 80000);
+  assert.deepEqual(r.posts, []);
+  r = model.offlineNews(r.state, m({ a: "online" }), 90000);
+  assert.deepEqual(r.posts, [{ kind: "back", machine: "Box", names: ["a"] }]);
   // Both parked while off: nothing came back.
   r = model.offlineNews(down(), m({}), 70000);
   assert.deepEqual(r, { state: { since: {}, told: {}, returned: {} }, posts: [] });

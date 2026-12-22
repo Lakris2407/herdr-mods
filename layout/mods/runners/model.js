@@ -97,23 +97,22 @@ export const pressure = (m) => (m.load == null || !m.cores ? null : m.load / m.c
 // snapshot. Returns the next state and what to post: [{ kind: "off" | "back", machine, names }].
 export const OFF_MS = 60000;
 export function offlineNews(was, machines, now) {
-  // A slot or machine no one lists any more is forgotten first, so no toast counts it.
-  const listed = new Set(machines.flatMap((m) => m.runners.map((r) => r.name))), shown = new Set(machines.map((m) => m.name));
-  const since = {}, posts = [];
-  const told = Object.fromEntries(Object.entries(was?.told ?? {}).filter(([n]) => listed.has(n)));
-  const returned = Object.fromEntries(Object.entries(was?.returned ?? {}).filter(([m]) => shown.has(m)).map(([m, names]) => [m, names.filter((n) => listed.has(n))]));
+  const since = {}, told = {}, returned = {}, posts = [];
+  // Only slots a machine lists now are carried over: a parked or removed one is in no toast.
+  for (const m of machines) for (const r of m.runners) if (was?.told?.[r.name]) told[r.name] = m.name;
   for (const m of machines) {
     const off = m.runners.filter((r) => r.status === "offline");
     for (const r of off) since[r.name] = was?.since?.[r.name] ?? now;
     const fresh = off.filter((r) => now - since[r.name] >= OFF_MS && !told[r.name]).map((r) => r.name);
     if (fresh.length) { posts.push({ kind: "off", machine: m.name, names: fresh }); for (const n of fresh) told[n] = m.name; }
-    const back = m.runners.filter((r) => told[r.name] && r.status === "online").map((r) => r.name);
+    const online = new Set(m.runners.filter((r) => r.status === "online").map((r) => r.name));
+    const back = [...online].filter((n) => told[n]);
     for (const n of back) delete told[n];
     // A slot told offline again is no longer back.
-    const all = [...(returned[m.name] ?? []).filter((n) => !told[n]), ...back];
-    delete returned[m.name];
+    const all = [...(was?.returned?.[m.name] ?? []).filter((n) => !told[n] && m.runners.some((r) => r.name === n)), ...back];
     if (!all.length) continue;
-    if (Object.values(told).includes(m.name)) returned[m.name] = all;
+    // One that came back early and dropped again holds the toast, also before it is told offline again.
+    if (Object.values(told).includes(m.name) || !all.every((n) => online.has(n))) returned[m.name] = all;
     else posts.push({ kind: "back", machine: m.name, names: all });
   }
   return { state: { since, told, returned }, posts };
