@@ -77,6 +77,9 @@ async function read(prev, now) {
     name, label: name, job: busyOn.get(name) ?? null,
     status: busyOn.has(name) ? "online" : alive === false ? "offline" : alive ? "online" : runners[name]?.status ?? "unknown",
   });
+  // A runner parked on purpose shows only while it is online or runs a job.
+  const parked = new Set(config.parked);
+  const shown = (r) => !parked.has(r.name) || r.status === "online";
   // A machine's lanes are the ones the status command reports for its name. An ssh call that
   // fails once (a short Tailscale drop) keeps the lane's last status until it has failed for GRACE_MS.
   const laneSlots = (key, old) => Object.entries(ln?.lanes ?? {}).filter(([name]) => name.startsWith(`${key} `)).map(([name, l]) => {
@@ -102,12 +105,12 @@ async function read(prev, now) {
     const alive = (name) => (m.listeners?.[name] && l?.listeners ? l.listeners.some((c) => c.includes(m.listeners[name])) : null);
     return { name: m.name, ssh: m.ssh ?? null, load: l?.load ?? null, cores: l?.cores ?? null, listeners: l?.listeners ?? null,
       loadError: l?.loadError ?? null, loadErrorSince: l?.loadErrorSince ?? null, warm: m.lanes ? ln?.warm[m.lanes] ?? null : null,
-      runners: [...lanes, ...(m.runners ?? []).map((name) => slot(name, alive(name)))] };
+      runners: [...lanes, ...(m.runners ?? []).map((name) => slot(name, alive(name))).filter(shown)] };
   });
   // A slot no machine lists still shows, so a new runner is never invisible.
-  const listed = new Set(machines.flatMap((m) => m.runners.map((r) => r.name)));
-  const extra = [...new Set([...Object.keys(runners), ...gh.jobs.map((j) => j.runner).filter(Boolean)])].filter((n) => !listed.has(n) && !n.startsWith("GitHub Actions"));
-  if (extra.length) machines.push({ name: config.machines.length ? "Other runners" : "Runners", ssh: null, load: null, cores: null, loadError: null, warm: null, runners: extra.map((name) => slot(name)) });
+  const listed = new Set(config.machines.flatMap((m) => m.runners ?? []));
+  const extra = [...new Set([...Object.keys(runners), ...gh.jobs.map((j) => j.runner).filter(Boolean)])].filter((n) => !listed.has(n) && !n.startsWith("GitHub Actions")).map((name) => slot(name)).filter(shown);
+  if (extra.length) machines.push({ name: config.machines.length ? "Other runners" : "Runners", ssh: null, load: null, cores: null, loadError: null, warm: null, runners: extra });
 
   // How long each job usually takes, from the last two hours, kept across restarts.
   const typical = { ...(prev?.typical ?? {}) }, groups = {};

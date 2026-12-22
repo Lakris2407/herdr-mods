@@ -144,6 +144,41 @@ test("a running listener decides online and offline, whatever GitHub says", asyn
   assert.deepEqual(m.runners.map((r) => [r.name, r.status]), [["ci-1", "online"], ["ci-2", "offline"], ["ci-3", "offline"]]);
 });
 
+test("a parked runner is left out until it is online or runs a job", async () => {
+  const t = new Date(Date.now() - 3 * MIN).toISOString();
+  let status = "offline", job = null, listener = "";
+  state.files.set(CONFIG, JSON.stringify({
+    repos: [{ repo: "acme/web", short: "WEB" }],
+    // ci-2 is known only by its listener, ci-3 only by a GitHub list that hides it.
+    machines: [{ name: "Box", ssh: "box", runners: ["ci-1", "ci-2", "ci-3", "ci-4"], listeners: { "ci-2": "/home/b/actions-runner-2/" } }],
+    parked: ["ci-2", "ci-3", "ci-4", "old-mac"],
+  }));
+  state.exec = async (cmd, args) => {
+    if (cmd === "gh" && args[1].includes("actions/runs?")) return { code: 0, stdout: job ? JSON.stringify({ id: 7, workflow: "CI", title: "x", status: "in_progress", branch: "main", updated: t }) : "", stderr: "" };
+    if (cmd === "gh" && args[1].includes("/runs/7/jobs")) return { code: 0, stdout: JSON.stringify({ id: 1, name: "e2e", status: "in_progress", labels: ["self-hosted"], runner: job, created: t, started: t }), stderr: "" };
+    if (cmd === "gh" && args[1].includes("actions/runners")) return { code: 0, stdout: [
+      { name: "ci-1", status: "offline" }, { name: "ci-2", status: "offline" }, { name: "ci-4", status }, { name: "old-mac", status }, { name: "new-mac", status: "offline" },
+    ].map((r) => JSON.stringify({ ...r, busy: false })).join("\n"), stderr: "" };
+    if (cmd === "ssh") return { code: 0, stdout: `0.33\n4\n---\n${listener}`, stderr: "" };
+    throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
+  };
+  const names = (s) => s.machines.map((m) => [m.name, m.runners.map((r) => r.name)]);
+  // Off: only the runners nobody parked show and count, and the banner names only them.
+  let s = await read();
+  assert.deepEqual(names(s), [["Box", ["ci-1"]], ["Other runners", ["new-mac"]]]);
+  assert.deepEqual(model.problems(s).list, ["ci-1 offline", "new-mac offline"]);
+  assert.equal(model.summary(s).total, 2);
+  // Online again, on GitHub or by its listener: back in its own machine, never twice.
+  status = "online";
+  listener = "/home/b/actions-runner-2/bin/Runner.Listener run\n";
+  s = await read();
+  assert.deepEqual(names(s), [["Box", ["ci-1", "ci-2", "ci-4"]], ["Other runners", ["old-mac", "new-mac"]]]);
+  // A job on it shows it, whatever GitHub's list says.
+  status = "offline"; listener = ""; job = "ci-3";
+  s = await read();
+  assert.deepEqual(names(s)[0], ["Box", ["ci-1", "ci-3"]]);
+});
+
 test("an ssh call that hangs after it connects is stopped and says so", async () => {
   let options;
   state.exec = async (cmd, args, opts) => { options = opts; throw new Error("`herdr.exec`: ssh took longer than 15 s and was stopped"); };
