@@ -117,6 +117,7 @@ Nothing is built in; the mod reads only what this file lists.
 | `machines` | One card each. `ssh` (optional) reads the load. `runners` are GitHub runner names on that machine. `listeners` (optional, needs `ssh`) maps a runner name to its runner folder, `{ "web-mini-1": "/Users/ci/actions-runner/" }`: the runner is online while a `Runner.Listener` runs from that folder. `lanes` is the machine's name in the lanes `status` output. Runners no machine lists go under "Other runners". |
 | `labels` | Extra job labels that mean "runs on my runners", for jobs that do not ask for `self-hosted`. |
 | `lanes` | Optional lock-based runner, below. |
+| `parked` | Optional names of runners you switched off on purpose, `["web-mini-2"]`. They are left out of the slots, the counts, the banner and the toasts, on a listed machine or under "Other runners", and come back by themselves when they are online or run a job. |
 | `waitAlertMinutes` | Toast when a job waits this long (default 5). |
 | `demo` | `true` shows made-up data and runs nothing. |
 

@@ -4,15 +4,17 @@
 //     "labels": ["app-ci"],
 //     "lanes": { "name": "my-game", "short": "GAME", "command": ["bash", "scripts/run-on-mini.sh", "status"],
 //                "cwd": "/path/to/repo", "history": "/path/to/repo/.git/runner-history.jsonl", "hosts": { "build-mini.local": "build1" } },
-//     "waitAlertMinutes": 5 }
+//     "parked": ["app-mini-2"], "waitAlertMinutes": 5 }
 // A machine without "ssh" shows no load; "lanes" is its name in the lanes command's output.
 // "listeners": { "runner-name": "/path/to/its/actions-runner/" } on a machine with "ssh": the runner counts as
 // online while a Runner.Listener runs from that folder and offline when none does, whatever GitHub says.
+// "parked": runners switched off on purpose. A parked runner is left out of every view, count and toast,
+// and comes back by itself when it is online or runs a job.
 // A job is watched when it asks for "self-hosted" or one of "labels", or runs on a listed runner.
 // Runners no machine lists go under "Other runners".
 import { readTextFile, appHome } from "herdr";
 
-export const DEFAULTS = { repos: [], machines: [], labels: [], lanes: null, waitAlertMinutes: 5 };
+export const DEFAULTS = { repos: [], machines: [], labels: [], lanes: null, parked: [], waitAlertMinutes: 5 };
 
 export const configPath = () => `${appHome()}/runners.json`;
 

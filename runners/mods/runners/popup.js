@@ -13,7 +13,7 @@ export function machineRow(m, t) {
   const c = colors(t, t.popover);
   return h_flex().gap(10).px(6).py(2).items_center().text_size(11).text_color(t.muted)
     .child(div().size(7).rounded(4).bg(off ? c.off : m.loadError ? t.border : c.ok))
-    .child(div().flex_1().min_w(0).truncate().child(`${m.name} · ${busy} of ${m.runners.length} busy`))
+    .child(div().flex_1().min_w(0).truncate().child(m.runners.length ? `${m.name} · ${busy} of ${m.runners.length} busy` : m.name))
     .child(loadBar(m, t))
     .child(div().w(108).text_right().truncate().child(loadText(m)));
 }

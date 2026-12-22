@@ -144,6 +144,68 @@ test("a running listener decides online and offline, whatever GitHub says", asyn
   assert.deepEqual(m.runners.map((r) => [r.name, r.status]), [["ci-1", "online"], ["ci-2", "offline"], ["ci-3", "offline"]]);
 });
 
+test("a parked runner is left out until it is online or runs a job", async () => {
+  const t = new Date(Date.now() - 3 * MIN).toISOString();
+  let status = "offline", job = null, listener = "";
+  state.files.set(CONFIG, JSON.stringify({
+    repos: [{ repo: "acme/web", short: "WEB" }],
+    // ci-2 is known only by its listener, ci-3 only by a GitHub list that hides it.
+    machines: [{ name: "Box", ssh: "box", runners: ["ci-1", "ci-2", "ci-3", "ci-4"], listeners: { "ci-2": "/home/b/actions-runner-2/" } }],
+    parked: ["ci-2", "ci-3", "ci-4", "old-mac"],
+  }));
+  state.exec = async (cmd, args) => {
+    if (cmd === "gh" && args[1].includes("actions/runs?")) return { code: 0, stdout: job ? JSON.stringify({ id: 7, workflow: "CI", title: "x", status: "in_progress", branch: "main", updated: t }) : "", stderr: "" };
+    if (cmd === "gh" && args[1].includes("/runs/7/jobs")) return { code: 0, stdout: JSON.stringify({ id: 1, name: "e2e", status: "in_progress", labels: ["self-hosted"], runner: job, created: t, started: t }), stderr: "" };
+    if (cmd === "gh" && args[1].includes("actions/runners")) return { code: 0, stdout: [
+      { name: "ci-1", status: "offline" }, { name: "ci-2", status: "offline" }, { name: "ci-4", status }, { name: "old-mac", status }, { name: "new-mac", status: "offline" },
+    ].map((r) => JSON.stringify({ ...r, busy: false })).join("\n"), stderr: "" };
+    if (cmd === "ssh") return { code: 0, stdout: `0.33\n4\n---\n${listener}`, stderr: "" };
+    throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
+  };
+  const names = (s) => s.machines.map((m) => [m.name, m.runners.map((r) => r.name)]);
+  // Off: only the runners nobody parked show and count, and the banner names only them.
+  let s = await read();
+  assert.deepEqual(names(s), [["Box", ["ci-1"]], ["Other runners", ["new-mac"]]]);
+  assert.deepEqual(model.problems(s).list, ["ci-1 offline", "new-mac offline"]);
+  assert.equal(model.summary(s).total, 2);
+  // Online again, on GitHub or by its listener: back in its own machine, never twice.
+  status = "online";
+  listener = "/home/b/actions-runner-2/bin/Runner.Listener run\n";
+  s = await read();
+  assert.deepEqual(names(s), [["Box", ["ci-1", "ci-2", "ci-4"]], ["Other runners", ["old-mac", "new-mac"]]]);
+  // A job on it shows it, whatever GitHub's list says.
+  status = "offline"; listener = ""; job = "ci-3";
+  s = await read();
+  assert.deepEqual(names(s)[0], ["Box", ["ci-1", "ci-3"]]);
+});
+
+test("a parked runner no machine lists comes back with a custom-label job when GitHub hides its list", async () => {
+  const t = new Date(Date.now() - 3 * MIN).toISOString();
+  state.files.set(CONFIG, JSON.stringify({ repos: [{ repo: "acme/web", short: "WEB" }], parked: ["old-mac"] }));
+  state.exec = async (cmd, args) => {
+    if (cmd === "gh" && args[1].includes("actions/runs?")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", title: "x", status: "in_progress", branch: "main", updated: t }), stderr: "" };
+    if (cmd === "gh" && args[1].includes("/runs/7/jobs")) return { code: 0, stdout: JSON.stringify({ id: 1, name: "e2e", status: "in_progress", labels: ["custom"], runner: "old-mac", created: t, started: t }), stderr: "" };
+    if (cmd === "gh" && args[1].includes("actions/runners")) return { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
+    throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
+  };
+  const s = await read();
+  assert.equal(s.error, null);
+  assert.deepEqual(s.machines.map((m) => m.runners.map((r) => [r.name, r.status, r.job])), [[["old-mac", "online", 1]]]);
+});
+
+test("a GitHub runner named like a lane shows once", async () => {
+  state.files.set(CONFIG, JSON.stringify({
+    repos: [{ repo: "acme/web", short: "WEB" }], machines: [{ name: "Build 1", lanes: "b1", runners: [] }],
+    lanes: { name: "game", short: "GAME", command: ["status-cmd"], cwd: "/repo" },
+  }));
+  state.exec = async (cmd, args) => {
+    if (cmd === "status-cmd") return { code: 0, stdout: "b1 core: free\n", stderr: "" };
+    if (cmd === "gh" && args[1].includes("actions/runners")) return { code: 0, stdout: JSON.stringify({ name: "b1 core", status: "online", busy: false }), stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  assert.deepEqual((await read()).machines.map((m) => [m.name, m.runners.map((r) => r.name)]), [["Build 1", ["b1 core"]]]);
+});
+
 test("an ssh call that hangs after it connects is stopped and says so", async () => {
   let options;
   state.exec = async (cmd, args, opts) => { options = opts; throw new Error("`herdr.exec`: ssh took longer than 15 s and was stopped"); };
@@ -300,6 +362,28 @@ test("a slot back early that drops again is not named back", () => {
   assert.deepEqual(r.posts, []);
   // A machine that leaves the config takes its pending slots with it.
   assert.deepEqual(model.offlineNews(r.state, [], 160000).state, { since: {}, told: {}, returned: {} });
+});
+
+test("a slot parked while its machine recovers is in no toast", () => {
+  const m = (slots) => [{ name: "Box", runners: Object.entries(slots).map(([name, status]) => ({ name, status })) }];
+  const down = () => model.offlineNews(model.offlineNews(undefined, m({ a: "offline", b: "offline" }), 0).state, m({ a: "offline", b: "offline" }), 60000).state;
+  // a came back early and is then parked (it leaves the list) as b returns: only b is named.
+  let r = model.offlineNews(down(), m({ a: "online", b: "offline" }), 70000);
+  r = model.offlineNews(r.state, m({ b: "online" }), 80000);
+  assert.deepEqual(r.posts, [{ kind: "back", machine: "Box", names: ["b"] }]);
+  // b is parked while still off: the machine is whole again, and says so for a.
+  r = model.offlineNews(down(), m({ a: "online", b: "offline" }), 70000);
+  r = model.offlineNews(r.state, m({ a: "online" }), 80000);
+  assert.deepEqual(r.posts, [{ kind: "back", machine: "Box", names: ["a"] }]);
+  // b is parked as a drops again: nothing is back until a is, and then only a is named.
+  r = model.offlineNews(down(), m({ a: "online", b: "offline" }), 70000);
+  r = model.offlineNews(r.state, m({ a: "offline" }), 80000);
+  assert.deepEqual(r.posts, []);
+  r = model.offlineNews(r.state, m({ a: "online" }), 90000);
+  assert.deepEqual(r.posts, [{ kind: "back", machine: "Box", names: ["a"] }]);
+  // Both parked while off: nothing came back.
+  r = model.offlineNews(down(), m({}), 70000);
+  assert.deepEqual(r, { state: { since: {}, told: {}, returned: {} }, posts: [] });
 });
 
 test("the first copy to claim a command acts, the others skip it", () => {

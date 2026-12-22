@@ -109,7 +109,8 @@ export async function machineLoad(host) {
 
 export async function loadJobs(config, done, now) {
   const labels = new Set(config.labels);
-  const known = new Set(config.machines.flatMap((m) => m.runners ?? []));
+  // A parked runner under "Other runners" is named only in `parked`; its jobs bring it back.
+  const known = new Set([...config.machines.flatMap((m) => m.runners ?? []), ...(config.parked ?? [])]);
   const isWatched = (j) => j.labels.some((l) => l === "self-hosted" || labels.has(l)) || known.has(j.runner);
   const parts = await Promise.all(config.repos.map(async (repo) => {
     const [jobs, runners] = await Promise.all([repoJobs(repo, done, now, isWatched), repoRunners(repo)]);
