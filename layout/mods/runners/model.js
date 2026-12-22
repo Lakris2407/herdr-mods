@@ -97,7 +97,11 @@ export const pressure = (m) => (m.load == null || !m.cores ? null : m.load / m.c
 // snapshot. Returns the next state and what to post: [{ kind: "off" | "back", machine, names }].
 export const OFF_MS = 60000;
 export function offlineNews(was, machines, now) {
-  const since = {}, told = { ...(was?.told ?? {}) }, returned = { ...(was?.returned ?? {}) }, posts = [];
+  // A slot or machine no one lists any more is forgotten first, so no toast counts it.
+  const listed = new Set(machines.flatMap((m) => m.runners.map((r) => r.name))), shown = new Set(machines.map((m) => m.name));
+  const since = {}, posts = [];
+  const told = Object.fromEntries(Object.entries(was?.told ?? {}).filter(([n]) => listed.has(n)));
+  const returned = Object.fromEntries(Object.entries(was?.returned ?? {}).filter(([m]) => shown.has(m)).map(([m, names]) => [m, names.filter((n) => listed.has(n))]));
   for (const m of machines) {
     const off = m.runners.filter((r) => r.status === "offline");
     for (const r of off) since[r.name] = was?.since?.[r.name] ?? now;
@@ -111,14 +115,6 @@ export function offlineNews(was, machines, now) {
     if (!all.length) continue;
     if (Object.values(told).includes(m.name)) returned[m.name] = all;
     else posts.push({ kind: "back", machine: m.name, names: all });
-  }
-  // A slot or machine no one lists any more is forgotten.
-  const listed = new Set(machines.flatMap((m) => m.runners.map((r) => r.name)));
-  for (const n of Object.keys(told)) if (!listed.has(n)) delete told[n];
-  const shown = new Set(machines.map((m) => m.name));
-  for (const [machine, names] of Object.entries(returned)) {
-    const kept = names.filter((n) => listed.has(n));
-    if (shown.has(machine) && kept.length) returned[machine] = kept; else delete returned[machine];
   }
   return { state: { since, told, returned }, posts };
 }

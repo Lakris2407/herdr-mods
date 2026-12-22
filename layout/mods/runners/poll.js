@@ -108,7 +108,8 @@ async function read(prev, now) {
       runners: [...lanes, ...(m.runners ?? []).map((name) => slot(name, alive(name))).filter(shown)] };
   });
   // A slot no machine lists still shows, so a new runner is never invisible.
-  const listed = new Set(config.machines.flatMap((m) => m.runners ?? []));
+  // `listed` holds the lanes on show and every runner in the config, so a parked one is not taken for new.
+  const listed = new Set([...machines.flatMap((m) => m.runners.map((r) => r.name)), ...config.machines.flatMap((m) => m.runners ?? [])]);
   const extra = [...new Set([...Object.keys(runners), ...gh.jobs.map((j) => j.runner).filter(Boolean)])].filter((n) => !listed.has(n) && !n.startsWith("GitHub Actions")).map((name) => slot(name)).filter(shown);
   if (extra.length) machines.push({ name: config.machines.length ? "Other runners" : "Runners", ssh: null, load: null, cores: null, loadError: null, warm: null, runners: extra });
 
