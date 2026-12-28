@@ -42,7 +42,8 @@ GitHub Actions runners and any machine you can reach over ssh.
 ## Sources
 
 - **GitHub Actions self-hosted runners**, through `gh api`: the recent runs of each repo you list
-  and the jobs of every run that is active or finished in the last two hours. A job is watched when
+  and the jobs of every run that is active or finished in the last two hours. A run that newer ones
+  push off GitHub's newest page is followed by its ID until it finishes. A job is watched when
   it asks for `self-hosted` or one of your `labels`, or runs on a runner you list. Online and busy
   come from `actions/runners`; that endpoint needs repo admin, so without it a slot shows an empty
   dashed bar, and its machine says `needs repo admin`, until a job runs on it.
@@ -117,6 +118,7 @@ Nothing is built in; the mod reads only what this file lists.
 | `machines` | One card each, two cards to a row in this order; a machine with more than 4 slots, or one left over, takes a row and lists its slots in two columns. `ssh` (optional) reads the load. `runners` are GitHub runner names on that machine. `listeners` (optional, needs `ssh`) maps a runner name to its runner folder, `{ "web-mini-1": "/Users/ci/actions-runner/" }`: the runner is online while a `Runner.Listener` runs from that folder. `lanes` is the machine's name in the lanes `status` output. Runners no machine lists go under "Other runners". |
 | `labels` | Extra job labels that mean "runs on my runners", for jobs that do not ask for `self-hosted`. |
 | `lanes` | Optional lock-based runner, below. |
+| `parked` | Optional names of runners you switched off on purpose, `["web-mini-2"]`. They are left out of the slots, the counts, the banner and the toasts, on a listed machine or under "Other runners", and come back by themselves when they are online or run a job. |
 | `waitAlertMinutes` | Toast when a job waits this long (default 5). |
 | `demo` | `true` shows made-up data and runs nothing. |
 

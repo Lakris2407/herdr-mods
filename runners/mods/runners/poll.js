@@ -63,12 +63,12 @@ async function read(prev, now) {
   const fresh = (shared(REFRESH) ?? 0) > tried(prev);
   const loadDue = fresh || !prev || now - (prev.loadAt ?? 0) >= LOAD_MS;
   const [gh, ln, loads] = await Promise.all([
-    loadJobs(config, prev?.done ?? {}, now),
+    loadJobs(config, prev?.done ?? {}, now, prev?.active),
     // The lanes runner is its own source: when it fails, GitHub's slots still show.
     config.lanes ? loadLanes(config.lanes, now).catch((e) => ({ error: String(e.message ?? e), lanes: {}, warm: {}, jobs: [] })) : null,
     loadDue ? Promise.all(config.machines.map((m) => (m.ssh ? machineLoad(m.ssh) : null))) : null,
   ]);
-  const { done, runners } = gh, jobs = [...gh.jobs, ...(ln?.jobs ?? [])];
+  const { done, active, runners } = gh, jobs = [...gh.jobs, ...(ln?.jobs ?? [])];
   const busyOn = new Map(jobs.filter((j) => j.status === "in_progress" && j.runner).map((j) => [j.runner, j.id]));
   // `alive` is whether the machine runs the slot's listener (true or false), or null when nobody looked.
   // A running listener beats GitHub's "offline": GitHub's runner list can call a runner offline while it
@@ -77,6 +77,9 @@ async function read(prev, now) {
     name, label: name, job: busyOn.get(name) ?? null,
     status: busyOn.has(name) ? "online" : alive === false ? "offline" : alive ? "online" : runners[name]?.status ?? "unknown",
   });
+  // A runner parked on purpose shows only while it is online or runs a job.
+  const parked = new Set(config.parked);
+  const shown = (r) => !parked.has(r.name) || r.status === "online";
   // A machine's lanes are the ones the status command reports for its name. An ssh call that
   // fails once (a short Tailscale drop) keeps the lane's last status until it has failed for GRACE_MS.
   const laneSlots = (key, old) => Object.entries(ln?.lanes ?? {}).filter(([name]) => name.startsWith(`${key} `)).map(([name, l]) => {
@@ -102,12 +105,13 @@ async function read(prev, now) {
     const alive = (name) => (m.listeners?.[name] && l?.listeners ? l.listeners.some((c) => c.includes(m.listeners[name])) : null);
     return { name: m.name, ssh: m.ssh ?? null, load: l?.load ?? null, cores: l?.cores ?? null, listeners: l?.listeners ?? null,
       loadError: l?.loadError ?? null, loadErrorSince: l?.loadErrorSince ?? null, warm: m.lanes ? ln?.warm[m.lanes] ?? null : null,
-      runners: [...lanes, ...(m.runners ?? []).map((name) => slot(name, alive(name)))] };
+      runners: [...lanes, ...(m.runners ?? []).map((name) => slot(name, alive(name))).filter(shown)] };
   });
   // A slot no machine lists still shows, so a new runner is never invisible.
-  const listed = new Set(machines.flatMap((m) => m.runners.map((r) => r.name)));
-  const extra = [...new Set([...Object.keys(runners), ...gh.jobs.map((j) => j.runner).filter(Boolean)])].filter((n) => !listed.has(n) && !n.startsWith("GitHub Actions"));
-  if (extra.length) machines.push({ name: config.machines.length ? "Other runners" : "Runners", ssh: null, load: null, cores: null, loadError: null, warm: null, runners: extra.map((name) => slot(name)) });
+  // `listed` holds the lanes on show and every runner in the config, so a parked one is not taken for new.
+  const listed = new Set([...machines.flatMap((m) => m.runners.map((r) => r.name)), ...config.machines.flatMap((m) => m.runners ?? [])]);
+  const extra = [...new Set([...Object.keys(runners), ...gh.jobs.map((j) => j.runner).filter(Boolean)])].filter((n) => !listed.has(n) && !n.startsWith("GitHub Actions")).map((name) => slot(name)).filter(shown);
+  if (extra.length) machines.push({ name: config.machines.length ? "Other runners" : "Runners", ssh: null, load: null, cores: null, loadError: null, warm: null, runners: extra });
 
   // How long each job usually takes, from the last two hours, kept across restarts.
   const typical = { ...(prev?.typical ?? {}) }, groups = {};
@@ -118,7 +122,7 @@ async function read(prev, now) {
 
   const waiting = new Set(jobs.filter((j) => j.status === "queued").map((j) => j.id));
   const alerted = (prev?.alerted ?? []).filter((id) => waiting.has(id));
-  return { at: now, errorAt: null, loadAt: loadDue ? now : prev.loadAt, error: ln?.error ? `Lanes status: ${ln.error}` : null, missing: Boolean(config.missing), jobs, done, machines, typical, samples, alerted,
+  return { at: now, errorAt: null, loadAt: loadDue ? now : prev.loadAt, error: ln?.error ? `Lanes status: ${ln.error}` : null, missing: Boolean(config.missing), jobs, done, active, machines, typical, samples, alerted,
     alertAfter: config.waitAlertMinutes * 60000 };
 }
 

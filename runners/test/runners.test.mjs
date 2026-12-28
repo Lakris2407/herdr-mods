@@ -49,7 +49,7 @@ test("GitHub jobs, runner status, lanes and ssh load make one snapshot", async (
   }));
   const t = new Date(Date.now() - 3 * MIN).toISOString();
   state.exec = async (cmd, args) => {
-    if (cmd === "gh" && args[1].endsWith("actions/runs?per_page=30")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", title: "x", status: "in_progress", branch: "main", updated: t }) + "\n", stderr: "" };
+    if (cmd === "gh" && args[1].endsWith("actions/runs?per_page=100")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", title: "x", status: "in_progress", branch: "main", updated: t }) + "\n", stderr: "" };
     if (cmd === "gh" && args[1].includes("/runs/7/jobs")) return { code: 0, stdout: [
       { id: 1, name: "e2e", status: "in_progress", labels: ["self-hosted"], runner: "web-1", created: t, started: t },
       { id: 2, name: "lint", status: "queued", labels: ["ubuntu-latest"], runner: null, created: t },
@@ -142,6 +142,68 @@ test("a running listener decides online and offline, whatever GitHub says", asyn
   assert.deepEqual([m.load, m.cores], [0.33, 4]);
   // ci-1 runs its listener, ci-2 does not, and ci-3 names no folder, so GitHub's word stands.
   assert.deepEqual(m.runners.map((r) => [r.name, r.status]), [["ci-1", "online"], ["ci-2", "offline"], ["ci-3", "offline"]]);
+});
+
+test("a parked runner is left out until it is online or runs a job", async () => {
+  const t = new Date(Date.now() - 3 * MIN).toISOString();
+  let status = "offline", job = null, listener = "";
+  state.files.set(CONFIG, JSON.stringify({
+    repos: [{ repo: "acme/web", short: "WEB" }],
+    // ci-2 is known only by its listener, ci-3 only by a GitHub list that hides it.
+    machines: [{ name: "Box", ssh: "box", runners: ["ci-1", "ci-2", "ci-3", "ci-4"], listeners: { "ci-2": "/home/b/actions-runner-2/" } }],
+    parked: ["ci-2", "ci-3", "ci-4", "old-mac"],
+  }));
+  state.exec = async (cmd, args) => {
+    if (cmd === "gh" && args[1].includes("actions/runs?")) return { code: 0, stdout: job ? JSON.stringify({ id: 7, workflow: "CI", title: "x", status: "in_progress", branch: "main", updated: t }) : "", stderr: "" };
+    if (cmd === "gh" && args[1].includes("/runs/7/jobs")) return { code: 0, stdout: JSON.stringify({ id: 1, name: "e2e", status: "in_progress", labels: ["self-hosted"], runner: job, created: t, started: t }), stderr: "" };
+    if (cmd === "gh" && args[1].includes("actions/runners")) return { code: 0, stdout: [
+      { name: "ci-1", status: "offline" }, { name: "ci-2", status: "offline" }, { name: "ci-4", status }, { name: "old-mac", status }, { name: "new-mac", status: "offline" },
+    ].map((r) => JSON.stringify({ ...r, busy: false })).join("\n"), stderr: "" };
+    if (cmd === "ssh") return { code: 0, stdout: `0.33\n4\n---\n${listener}`, stderr: "" };
+    throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
+  };
+  const names = (s) => s.machines.map((m) => [m.name, m.runners.map((r) => r.name)]);
+  // Off: only the runners nobody parked show and count, and the banner names only them.
+  let s = await read();
+  assert.deepEqual(names(s), [["Box", ["ci-1"]], ["Other runners", ["new-mac"]]]);
+  assert.deepEqual(model.problems(s).list, ["ci-1 offline", "new-mac offline"]);
+  assert.equal(model.summary(s).total, 2);
+  // Online again, on GitHub or by its listener: back in its own machine, never twice.
+  status = "online";
+  listener = "/home/b/actions-runner-2/bin/Runner.Listener run\n";
+  s = await read();
+  assert.deepEqual(names(s), [["Box", ["ci-1", "ci-2", "ci-4"]], ["Other runners", ["old-mac", "new-mac"]]]);
+  // A job on it shows it, whatever GitHub's list says.
+  status = "offline"; listener = ""; job = "ci-3";
+  s = await read();
+  assert.deepEqual(names(s)[0], ["Box", ["ci-1", "ci-3"]]);
+});
+
+test("a parked runner no machine lists comes back with a custom-label job when GitHub hides its list", async () => {
+  const t = new Date(Date.now() - 3 * MIN).toISOString();
+  state.files.set(CONFIG, JSON.stringify({ repos: [{ repo: "acme/web", short: "WEB" }], parked: ["old-mac"] }));
+  state.exec = async (cmd, args) => {
+    if (cmd === "gh" && args[1].includes("actions/runs?")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", title: "x", status: "in_progress", branch: "main", updated: t }), stderr: "" };
+    if (cmd === "gh" && args[1].includes("/runs/7/jobs")) return { code: 0, stdout: JSON.stringify({ id: 1, name: "e2e", status: "in_progress", labels: ["custom"], runner: "old-mac", created: t, started: t }), stderr: "" };
+    if (cmd === "gh" && args[1].includes("actions/runners")) return { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
+    throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
+  };
+  const s = await read();
+  assert.equal(s.error, null);
+  assert.deepEqual(s.machines.map((m) => m.runners.map((r) => [r.name, r.status, r.job])), [[["old-mac", "online", 1]]]);
+});
+
+test("a GitHub runner named like a lane shows once", async () => {
+  state.files.set(CONFIG, JSON.stringify({
+    repos: [{ repo: "acme/web", short: "WEB" }], machines: [{ name: "Build 1", lanes: "b1", runners: [] }],
+    lanes: { name: "game", short: "GAME", command: ["status-cmd"], cwd: "/repo" },
+  }));
+  state.exec = async (cmd, args) => {
+    if (cmd === "status-cmd") return { code: 0, stdout: "b1 core: free\n", stderr: "" };
+    if (cmd === "gh" && args[1].includes("actions/runners")) return { code: 0, stdout: JSON.stringify({ name: "b1 core", status: "online", busy: false }), stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  assert.deepEqual((await read()).machines.map((m) => [m.name, m.runners.map((r) => r.name)]), [["Build 1", ["b1 core"]]]);
 });
 
 test("an ssh call that hangs after it connects is stopped and says so", async () => {
@@ -302,6 +364,28 @@ test("a slot back early that drops again is not named back", () => {
   assert.deepEqual(model.offlineNews(r.state, [], 160000).state, { since: {}, told: {}, returned: {} });
 });
 
+test("a slot parked while its machine recovers is in no toast", () => {
+  const m = (slots) => [{ name: "Box", runners: Object.entries(slots).map(([name, status]) => ({ name, status })) }];
+  const down = () => model.offlineNews(model.offlineNews(undefined, m({ a: "offline", b: "offline" }), 0).state, m({ a: "offline", b: "offline" }), 60000).state;
+  // a came back early and is then parked (it leaves the list) as b returns: only b is named.
+  let r = model.offlineNews(down(), m({ a: "online", b: "offline" }), 70000);
+  r = model.offlineNews(r.state, m({ b: "online" }), 80000);
+  assert.deepEqual(r.posts, [{ kind: "back", machine: "Box", names: ["b"] }]);
+  // b is parked while still off: the machine is whole again, and says so for a.
+  r = model.offlineNews(down(), m({ a: "online", b: "offline" }), 70000);
+  r = model.offlineNews(r.state, m({ a: "online" }), 80000);
+  assert.deepEqual(r.posts, [{ kind: "back", machine: "Box", names: ["a"] }]);
+  // b is parked as a drops again: nothing is back until a is, and then only a is named.
+  r = model.offlineNews(down(), m({ a: "online", b: "offline" }), 70000);
+  r = model.offlineNews(r.state, m({ a: "offline" }), 80000);
+  assert.deepEqual(r.posts, []);
+  r = model.offlineNews(r.state, m({ a: "online" }), 90000);
+  assert.deepEqual(r.posts, [{ kind: "back", machine: "Box", names: ["a"] }]);
+  // Both parked while off: nothing came back.
+  r = model.offlineNews(down(), m({}), 70000);
+  assert.deepEqual(r, { state: { since: {}, told: {}, returned: {} }, posts: [] });
+});
+
 test("the first copy to claim a command acts, the others skip it", () => {
   state.shared.clear();
   assert.equal(poll.claim("runners.show", 2000, 1000), true);
@@ -323,7 +407,7 @@ test("a finished run counts for two hours, also after the newest runs push it of
   const iso = (ms) => new Date(Date.now() - ms).toISOString();
   let listed = [7];
   state.exec = async (cmd, args) => {
-    if (args[1].endsWith("actions/runs?per_page=30")) return { code: 0, stdout: listed.map((id) => JSON.stringify({ id, workflow: "CI", title: "x", status: "completed", branch: "main", updated: iso(10 * MIN) })).join("\n"), stderr: "" };
+    if (args[1].endsWith("actions/runs?per_page=100")) return { code: 0, stdout: listed.map((id) => JSON.stringify({ id, workflow: "CI", title: "x", status: "completed", branch: "main", updated: iso(10 * MIN) })).join("\n"), stderr: "" };
     if (args[1].includes("/jobs")) return { code: 0, stdout: JSON.stringify({ id: Number(/runs\/(\d+)/.exec(args[1])[1]) * 10, name: "e2e", status: "completed", conclusion: "success", labels: ["self-hosted"], runner: "web-1", created: iso(15 * MIN), started: iso(14 * MIN), completed: iso(10 * MIN) }), stderr: "" };
     if (args[1].includes("actions/runners")) return { code: 0, stdout: "", stderr: "" };
     throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
@@ -356,7 +440,7 @@ test("rerunning a cached workflow replaces its finished jobs until it completes 
   let status = "completed", jobId = 70;
   state.exec = async (cmd, args) => {
     const path = args[1];
-    if (path.endsWith("actions/runs?per_page=30")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", status, updated: iso(now - MIN) }), stderr: "" };
+    if (path.endsWith("actions/runs?per_page=100")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", status, updated: iso(now - MIN) }), stderr: "" };
     if (path.includes("/jobs")) return { code: 0, stdout: JSON.stringify({ id: jobId, name: "e2e", status, conclusion: status === "completed" ? "success" : null, labels: ["self-hosted"], started: iso(now - 2 * MIN), completed: status === "completed" ? iso(now - MIN) : null }), stderr: "" };
     if (path.includes("actions/runners")) return { code: 0, stdout: "", stderr: "" };
     throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
@@ -381,7 +465,7 @@ test("a rerun that started and ended between two reads replaces the cached jobs"
   let jobId = 70, updated = now - 10 * MIN, reads = 0;
   state.exec = async (cmd, args) => {
     const path = args[1];
-    if (path.endsWith("actions/runs?per_page=30")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", status: "completed", updated: iso(updated) }), stderr: "" };
+    if (path.endsWith("actions/runs?per_page=100")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", status: "completed", updated: iso(updated) }), stderr: "" };
     if (path.includes("/jobs")) { reads++; return { code: 0, stdout: JSON.stringify({ id: jobId, name: "e2e", status: "completed", conclusion: "success", labels: ["self-hosted"], started: iso(updated - MIN), completed: iso(updated) }), stderr: "" }; }
     if (path.includes("actions/runners")) return { code: 0, stdout: "", stderr: "" };
     throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
@@ -409,7 +493,7 @@ test("a completed rerun is refreshed before new runs fill the backfill budget", 
     { id: 7, updated: iso(updated) }];
   state.exec = async (cmd, args) => {
     const path = args[1];
-    if (path.endsWith("actions/runs?per_page=30")) return { code: 0, stdout: runs.map((r) => JSON.stringify({ ...r, workflow: "CI", status: "completed" })).join("\n"), stderr: "" };
+    if (path.endsWith("actions/runs?per_page=100")) return { code: 0, stdout: runs.map((r) => JSON.stringify({ ...r, workflow: "CI", status: "completed" })).join("\n"), stderr: "" };
     if (path.includes("/jobs")) {
       const id = Number(/runs\/(\d+)/.exec(path)[1]);
       reads.push(id);
@@ -438,4 +522,35 @@ test("machine cards pair up, and a big machine or one left over takes a row alon
   // Small machines pair in config order, also across a big one between them.
   assert.deepEqual(rows([m("a", 2), m("box", 8), m("b", 1), m("c", 3)]), [["a", "b"], ["box"], ["c"]]);
   assert.deepEqual(rows([]), []);
+});
+
+test("a run that still works after newer runs push it off the page keeps its jobs until it finishes", async () => {
+  const { loadJobs } = await import("../mods/runners/load.js");
+  const config = { repos: [{ repo: "acme/web", short: "WEB" }], labels: [], machines: [] };
+  const iso = (ms) => new Date(ms).toISOString();
+  let status = "in_progress", onPage = true, gone = false;
+  const asked = [];
+  state.exec = async (cmd, args) => {
+    const path = args[1], ok = (o) => ({ code: 0, stdout: o ? JSON.stringify(o) : "", stderr: "" });
+    const run = { id: 7, workflow: "CI", status, updated: iso(now - MIN) };
+    if (path.endsWith("actions/runs?per_page=100")) return ok(onPage ? run : null);
+    if (path.endsWith("actions/runs/7")) { asked.push(7); return gone ? { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" } : ok(run); }
+    if (path.includes("/jobs")) return ok({ id: 70, name: "e2e", status, conclusion: status === "completed" ? "success" : null, labels: ["self-hosted"], runner: "web-1", started: iso(now - 2 * MIN), completed: status === "completed" ? iso(now - MIN) : null });
+    if (path.includes("actions/runners")) return ok(null);
+    throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
+  };
+  const first = await loadJobs(config, {}, now);
+  assert.deepEqual(first.active, { "acme/web": [7] });
+  assert.deepEqual(asked, [], "a run on the page is not asked for by ID");
+  onPage = false;
+  const still = await loadJobs(config, first.done, now, first.active);
+  assert.deepEqual(still.jobs.map((j) => [j.id, j.status, j.runner]), [[70, "in_progress", "web-1"]]);
+  assert.deepEqual(still.active, { "acme/web": [7] });
+  status = "completed";
+  const ended = await loadJobs(config, still.done, now, still.active);
+  assert.deepEqual(ended.jobs.map((j) => [j.id, j.status]), [[70, "completed"]]);
+  assert.deepEqual(ended.active, { "acme/web": [] });
+  gone = true;
+  const deleted = await loadJobs(config, {}, now, still.active);
+  assert.deepEqual([deleted.jobs, deleted.active], [[], { "acme/web": [] }]);
 });
