@@ -6,7 +6,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { theme, run, layout } from "herdr";
 import { snapshot, refresh } from "./poll.js";
 import { configPath } from "./config.js";
-import { waiting, running, finished, summary, medianWait, duration, ago, label, jobKey, problems, byRun, isSlow } from "./model.js";
+import { waiting, running, finished, summary, medianWait, duration, ago, label, jobKey, problems, byRun, isSlow, machineRows } from "./model.js";
 import { jobRow, loadBar, loadText, button, colors, ink, onFill, freshness, slotColor, openLanes, openJob, runTime } from "./ui.js";
 import { readable } from "./colors.js";
 import { step, current, leaveSide } from "./keys.js";
@@ -85,12 +85,13 @@ export class Panel {
   }
 
   // One slot: its name, then a bar with the job it runs, "free" or "offline". The Running card holds the job's
-  // time, branch and keyboard stop; here the bar says what runs where. A slot without status is an empty dashed
+  // time, branch and keyboard stop; here the bar says what runs where, by the job's own name ("frontend-test (2)"),
+  // since a narrow bar cuts the workflow's name off first; the tooltip has both. A slot without status is an empty dashed
   // bar, and the machine says why once.
   slot(r, j, s, t, now) {
     const c = colors(t, t.raised), k = ink(t, t.raised), usual = j && s.typical[jobKey(j)];
     const pct = j?.started && usual ? Math.min(1, (now - j.started) / usual) : null;
-    const text = j ? label(j) : r.status === "offline" ? "offline" : r.status === "unknown" ? "" : "free";
+    const text = j ? j.name || label(j) : r.status === "offline" ? "offline" : r.status === "unknown" ? "" : "free";
     const unknown = !j && r.status === "unknown";
     const fg = j ? t.accent_foreground : r.status === "offline" ? onFill(c.off, t) : unknown ? k.sub : k.onIdle;
     const row = h_flex().id(`slot-${r.name}`).gap(6).items_center().text_size(11)
@@ -107,13 +108,17 @@ export class Panel {
     return this.edge(row, t);
   }
 
-  machine(m, s, t, now) {
+  // `wide`: the card has its row to itself, so its slots go in two columns, top to bottom, then the next column.
+  machine(m, s, t, now, wide) {
     const c = colors(t, t.raised), k = ink(t, t.raised);
     const p = m.load != null && m.cores ? m.load / m.cores : 0;
     const jobs = new Map(s.jobs.map((j) => [j.id, j]));
     const unknown = m.runners.filter((r) => !r.job && r.status === "unknown").length;
     // A busy machine's card takes an orange edge; otherwise the edge is the fill, so nothing moves.
-    return v_flex().id(`m-${m.name}`).flex_1().flex_basis(150).min_w(150).gap(6).p(10).rounded(8).bg(t.raised).border_1()
+    const slot = (r) => this.slot(r, r.job ? jobs.get(r.job) : null, s, t, now);
+    const half = Math.ceil(m.runners.length / 2);
+    const cols = wide && m.runners.length > 1 ? [m.runners.slice(0, half), m.runners.slice(half)] : [m.runners];
+    return v_flex().id(`m-${m.name}`).flex_1().flex_basis(0).min_w(0).gap(6).p(10).rounded(8).bg(t.raised).border_1()
       .border_color(p >= 0.9 ? c.hot : t.raised)
       .child(h_flex().gap(6).items_center().child(this.dot(m, t))
         .child(div().truncate().font_semibold().child(m.name)))
@@ -122,7 +127,7 @@ export class Panel {
         .child(loadBar(m, t, 56, t.raised)).child(div().truncate().child(loadText(m)))))
       .when(Boolean(m.warm) && m.warm !== "none", (e) => e.child(div().id(`warm-${m.name}`).truncate().text_size(11).text_color(k.sub)
         .tooltip(`warm: ${m.warm}`).child(`warm: ${m.warm}`)))
-      .child(v_flex().gap(1).children(m.runners.map((r) => this.slot(r, r.job ? jobs.get(r.job) : null, s, t, now))))
+      .child(h_flex().gap(8).items_start().children(cols.map((list) => v_flex().flex_1().min_w(0).gap(1).children(list.map(slot)))))
       .when(unknown > 0, (e) => e.child(div().id(`unknown-${m.name}`).truncate().text_size(11).text_color(k.sub)
         .tooltip("GitHub lists runners only to repo admins; a slot shows its status once it takes a job")
         // Short enough for the narrowest card; the dashed bars show which slots.
@@ -200,7 +205,9 @@ export class Panel {
             `${label(j)}, waiting ${duration(now - j.created)}, ${sub}`);
         })), t)))
       .when(running(s).length > 0, (e) => e.child(this.running(s, t, now, tags)))
-      .child(h_flex().flex_wrap().items_start().gap(6).children(s.machines.map((m) => this.machine(m, s, t, now))))
+      // Two cards share a row and match heights; a big machine, or one left over, takes a row and goes wide.
+      .child(v_flex().gap(6).children(machineRows(s.machines).map((row) => h_flex().items_stretch().gap(6)
+        .children(row.map((m) => this.machine(m, s, t, now, row.length === 1))))))
       .child(this.finished(s, t, now, tags));
   }
 

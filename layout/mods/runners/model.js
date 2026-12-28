@@ -31,6 +31,19 @@ export const finished = (s, now, ms = 3600000) =>
   s.jobs.filter((j) => j.status === "completed" && j.completed && now - j.completed < ms && j.conclusion !== "skipped")
     .sort((a, b) => b.completed - a.completed);
 
+// The machine cards, row by row. A machine with more than `most` slots takes a row of its own; the others
+// share rows two by two in config order, and one left over takes its row alone. A card alone in its row is wide.
+export function machineRows(machines, most = 4) {
+  const rows = [];
+  let open = null;
+  for (const m of machines) {
+    if (m.runners.length > most) rows.push([m]);
+    else if (open) { open.push(m); open = null; }
+    else rows.push(open = [m]);
+  }
+  return rows;
+}
+
 export const slots = (s) => s.machines.flatMap((m) => m.runners.map((r) => ({ ...r, machine: m.name })));
 
 // Which slots could take a job: the ones whose machine lists them and whose job pool label matches,
