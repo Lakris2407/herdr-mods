@@ -39,9 +39,24 @@ function job(repo, r, j) {
   };
 }
 
+// One run by its ID, or null when it was deleted.
+async function oneRun(repo, id) {
+  try {
+    return (await api(`repos/${repo.repo}/actions/runs/${id}`, `[.] | {workflow_runs: .} | ${RUN_JQ}`))[0] ?? null;
+  } catch (e) {
+    if (e.notFound) return null;
+    throw e;
+  }
+}
+
 // The repo's recent runs, then the jobs of each that runs now or finished lately and wasn't read before.
-async function repoJobs(repo, done, now, isWatched) {
-  const runs = await api(`repos/${repo.repo}/actions/runs?per_page=30`, RUN_JQ);
+// `was` holds the IDs of the runs that were active at the last read. A busy repo pushes a run off the
+// newest page while its jobs still wait or run, so those are asked for by ID until they finish.
+async function repoJobs(repo, done, now, isWatched, was) {
+  const page = await api(`repos/${repo.repo}/actions/runs?per_page=100`, RUN_JQ);
+  const onPage = new Set(page.map((r) => r.id));
+  const carried = (await Promise.all(was.filter((id) => !onPage.has(id)).map((id) => oneRun(repo, id)))).filter(Boolean);
+  const runs = [...carried, ...page];
   const active = [], fresh = [];
   for (const r of runs) {
     if (ACTIVE.has(r.status)) active.push(r);
@@ -53,7 +68,9 @@ async function repoJobs(repo, done, now, isWatched) {
   // fill the budget with new runs on every poll and keep an old rerun outcome until expiry.
   const changed = fresh.filter((r) => done[r.id] && unread(r));
   const unseen = fresh.filter((r) => !done[r.id]);
-  const todo = [...active, ...[...changed, ...unseen].slice(0, BACKFILL)];
+  // A carried run that just finished is on no later page: read it now, outside the budget.
+  const ended = new Set(carried.filter((r) => fresh.includes(r)));
+  const todo = [...active, ...ended, ...[...changed, ...unseen].filter((r) => !ended.has(r)).slice(0, BACKFILL)];
   const read = await Promise.all(todo.map(async (r) => [r, await api(`repos/${repo.repo}/actions/runs/${r.id}/jobs?per_page=100`, JOB_JQ)]));
   const jobs = [], newDone = {};
   // Finished runs read before still count, until they leave the two-hour window. A busy repo pushes
@@ -71,7 +88,7 @@ async function repoJobs(repo, done, now, isWatched) {
     else newDone[r.id] = { at: time(r.updated), repo: repo.repo, jobs: mine };
   }
   for (const d of Object.values(newDone)) jobs.push(...d.jobs);
-  return { jobs, done: newDone };
+  return { jobs, done: newDone, active: active.map((r) => r.id) };
 }
 
 // { name: { status: "online" | "offline", busy } } for the repo, or null when the account can't list them.
@@ -107,18 +124,20 @@ export async function machineLoad(host) {
   return { load: one, cores: Number(cores) || null, listeners: procs.split("\n").filter(Boolean) };
 }
 
-export async function loadJobs(config, done, now) {
+// `active`: { repo: [run ID] }, the runs that were active at the last read.
+export async function loadJobs(config, done, now, active = {}) {
   const labels = new Set(config.labels);
   // A parked runner under "Other runners" is named only in `parked`; its jobs bring it back.
   const known = new Set([...config.machines.flatMap((m) => m.runners ?? []), ...(config.parked ?? [])]);
   const isWatched = (j) => j.labels.some((l) => l === "self-hosted" || labels.has(l)) || known.has(j.runner);
   const parts = await Promise.all(config.repos.map(async (repo) => {
-    const [jobs, runners] = await Promise.all([repoJobs(repo, done, now, isWatched), repoRunners(repo)]);
+    const [jobs, runners] = await Promise.all([repoJobs(repo, done, now, isWatched, active[repo.repo] ?? []), repoRunners(repo)]);
     return { repo, ...jobs, runners };
   }));
   return {
     jobs: parts.flatMap((p) => p.jobs),
     done: Object.assign({}, ...parts.map((p) => p.done)),
+    active: Object.fromEntries(parts.map((p) => [p.repo.repo, p.active])),
     runners: Object.assign({}, ...parts.map((p) => p.runners ?? {})),
   };
 }

@@ -42,7 +42,8 @@ GitHub Actions runners and any machine you can reach over ssh.
 ## Sources
 
 - **GitHub Actions self-hosted runners**, through `gh api`: the recent runs of each repo you list
-  and the jobs of every run that is active or finished in the last two hours. A job is watched when
+  and the jobs of every run that is active or finished in the last two hours. A run that newer ones
+  push off GitHub's newest page is followed by its ID until it finishes. A job is watched when
   it asks for `self-hosted` or one of your `labels`, or runs on a runner you list. Online and busy
   come from `actions/runners`; that endpoint needs repo admin, so without it a slot shows an empty
   dashed bar, and its machine says `needs repo admin`, until a job runs on it.

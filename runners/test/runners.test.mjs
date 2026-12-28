@@ -49,7 +49,7 @@ test("GitHub jobs, runner status, lanes and ssh load make one snapshot", async (
   }));
   const t = new Date(Date.now() - 3 * MIN).toISOString();
   state.exec = async (cmd, args) => {
-    if (cmd === "gh" && args[1].endsWith("actions/runs?per_page=30")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", title: "x", status: "in_progress", branch: "main", updated: t }) + "\n", stderr: "" };
+    if (cmd === "gh" && args[1].endsWith("actions/runs?per_page=100")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", title: "x", status: "in_progress", branch: "main", updated: t }) + "\n", stderr: "" };
     if (cmd === "gh" && args[1].includes("/runs/7/jobs")) return { code: 0, stdout: [
       { id: 1, name: "e2e", status: "in_progress", labels: ["self-hosted"], runner: "web-1", created: t, started: t },
       { id: 2, name: "lint", status: "queued", labels: ["ubuntu-latest"], runner: null, created: t },
@@ -407,7 +407,7 @@ test("a finished run counts for two hours, also after the newest runs push it of
   const iso = (ms) => new Date(Date.now() - ms).toISOString();
   let listed = [7];
   state.exec = async (cmd, args) => {
-    if (args[1].endsWith("actions/runs?per_page=30")) return { code: 0, stdout: listed.map((id) => JSON.stringify({ id, workflow: "CI", title: "x", status: "completed", branch: "main", updated: iso(10 * MIN) })).join("\n"), stderr: "" };
+    if (args[1].endsWith("actions/runs?per_page=100")) return { code: 0, stdout: listed.map((id) => JSON.stringify({ id, workflow: "CI", title: "x", status: "completed", branch: "main", updated: iso(10 * MIN) })).join("\n"), stderr: "" };
     if (args[1].includes("/jobs")) return { code: 0, stdout: JSON.stringify({ id: Number(/runs\/(\d+)/.exec(args[1])[1]) * 10, name: "e2e", status: "completed", conclusion: "success", labels: ["self-hosted"], runner: "web-1", created: iso(15 * MIN), started: iso(14 * MIN), completed: iso(10 * MIN) }), stderr: "" };
     if (args[1].includes("actions/runners")) return { code: 0, stdout: "", stderr: "" };
     throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
@@ -440,7 +440,7 @@ test("rerunning a cached workflow replaces its finished jobs until it completes 
   let status = "completed", jobId = 70;
   state.exec = async (cmd, args) => {
     const path = args[1];
-    if (path.endsWith("actions/runs?per_page=30")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", status, updated: iso(now - MIN) }), stderr: "" };
+    if (path.endsWith("actions/runs?per_page=100")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", status, updated: iso(now - MIN) }), stderr: "" };
     if (path.includes("/jobs")) return { code: 0, stdout: JSON.stringify({ id: jobId, name: "e2e", status, conclusion: status === "completed" ? "success" : null, labels: ["self-hosted"], started: iso(now - 2 * MIN), completed: status === "completed" ? iso(now - MIN) : null }), stderr: "" };
     if (path.includes("actions/runners")) return { code: 0, stdout: "", stderr: "" };
     throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
@@ -465,7 +465,7 @@ test("a rerun that started and ended between two reads replaces the cached jobs"
   let jobId = 70, updated = now - 10 * MIN, reads = 0;
   state.exec = async (cmd, args) => {
     const path = args[1];
-    if (path.endsWith("actions/runs?per_page=30")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", status: "completed", updated: iso(updated) }), stderr: "" };
+    if (path.endsWith("actions/runs?per_page=100")) return { code: 0, stdout: JSON.stringify({ id: 7, workflow: "CI", status: "completed", updated: iso(updated) }), stderr: "" };
     if (path.includes("/jobs")) { reads++; return { code: 0, stdout: JSON.stringify({ id: jobId, name: "e2e", status: "completed", conclusion: "success", labels: ["self-hosted"], started: iso(updated - MIN), completed: iso(updated) }), stderr: "" }; }
     if (path.includes("actions/runners")) return { code: 0, stdout: "", stderr: "" };
     throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
@@ -493,7 +493,7 @@ test("a completed rerun is refreshed before new runs fill the backfill budget", 
     { id: 7, updated: iso(updated) }];
   state.exec = async (cmd, args) => {
     const path = args[1];
-    if (path.endsWith("actions/runs?per_page=30")) return { code: 0, stdout: runs.map((r) => JSON.stringify({ ...r, workflow: "CI", status: "completed" })).join("\n"), stderr: "" };
+    if (path.endsWith("actions/runs?per_page=100")) return { code: 0, stdout: runs.map((r) => JSON.stringify({ ...r, workflow: "CI", status: "completed" })).join("\n"), stderr: "" };
     if (path.includes("/jobs")) {
       const id = Number(/runs\/(\d+)/.exec(path)[1]);
       reads.push(id);
@@ -513,4 +513,35 @@ test("a completed rerun is refreshed before new runs fill the backfill budget", 
   const next = await loadJobs(config, refreshed.done, now);
   assert.deepEqual(reads, [13]);
   assert.equal(Object.keys(next.done).length, 9);
+});
+
+test("a run that still works after newer runs push it off the page keeps its jobs until it finishes", async () => {
+  const { loadJobs } = await import("../mods/runners/load.js");
+  const config = { repos: [{ repo: "acme/web", short: "WEB" }], labels: [], machines: [] };
+  const iso = (ms) => new Date(ms).toISOString();
+  let status = "in_progress", onPage = true, gone = false;
+  const asked = [];
+  state.exec = async (cmd, args) => {
+    const path = args[1], ok = (o) => ({ code: 0, stdout: o ? JSON.stringify(o) : "", stderr: "" });
+    const run = { id: 7, workflow: "CI", status, updated: iso(now - MIN) };
+    if (path.endsWith("actions/runs?per_page=100")) return ok(onPage ? run : null);
+    if (path.endsWith("actions/runs/7")) { asked.push(7); return gone ? { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" } : ok(run); }
+    if (path.includes("/jobs")) return ok({ id: 70, name: "e2e", status, conclusion: status === "completed" ? "success" : null, labels: ["self-hosted"], runner: "web-1", started: iso(now - 2 * MIN), completed: status === "completed" ? iso(now - MIN) : null });
+    if (path.includes("actions/runners")) return ok(null);
+    throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
+  };
+  const first = await loadJobs(config, {}, now);
+  assert.deepEqual(first.active, { "acme/web": [7] });
+  assert.deepEqual(asked, [], "a run on the page is not asked for by ID");
+  onPage = false;
+  const still = await loadJobs(config, first.done, now, first.active);
+  assert.deepEqual(still.jobs.map((j) => [j.id, j.status, j.runner]), [[70, "in_progress", "web-1"]]);
+  assert.deepEqual(still.active, { "acme/web": [7] });
+  status = "completed";
+  const ended = await loadJobs(config, still.done, now, still.active);
+  assert.deepEqual(ended.jobs.map((j) => [j.id, j.status]), [[70, "completed"]]);
+  assert.deepEqual(ended.active, { "acme/web": [] });
+  gone = true;
+  const deleted = await loadJobs(config, {}, now, still.active);
+  assert.deepEqual([deleted.jobs, deleted.active], [[], { "acme/web": [] }]);
 });

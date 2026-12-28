@@ -63,12 +63,12 @@ async function read(prev, now) {
   const fresh = (shared(REFRESH) ?? 0) > tried(prev);
   const loadDue = fresh || !prev || now - (prev.loadAt ?? 0) >= LOAD_MS;
   const [gh, ln, loads] = await Promise.all([
-    loadJobs(config, prev?.done ?? {}, now),
+    loadJobs(config, prev?.done ?? {}, now, prev?.active),
     // The lanes runner is its own source: when it fails, GitHub's slots still show.
     config.lanes ? loadLanes(config.lanes, now).catch((e) => ({ error: String(e.message ?? e), lanes: {}, warm: {}, jobs: [] })) : null,
     loadDue ? Promise.all(config.machines.map((m) => (m.ssh ? machineLoad(m.ssh) : null))) : null,
   ]);
-  const { done, runners } = gh, jobs = [...gh.jobs, ...(ln?.jobs ?? [])];
+  const { done, active, runners } = gh, jobs = [...gh.jobs, ...(ln?.jobs ?? [])];
   const busyOn = new Map(jobs.filter((j) => j.status === "in_progress" && j.runner).map((j) => [j.runner, j.id]));
   // `alive` is whether the machine runs the slot's listener (true or false), or null when nobody looked.
   // A running listener beats GitHub's "offline": GitHub's runner list can call a runner offline while it
@@ -122,7 +122,7 @@ async function read(prev, now) {
 
   const waiting = new Set(jobs.filter((j) => j.status === "queued").map((j) => j.id));
   const alerted = (prev?.alerted ?? []).filter((id) => waiting.has(id));
-  return { at: now, errorAt: null, loadAt: loadDue ? now : prev.loadAt, error: ln?.error ? `Lanes status: ${ln.error}` : null, missing: Boolean(config.missing), jobs, done, machines, typical, samples, alerted,
+  return { at: now, errorAt: null, loadAt: loadDue ? now : prev.loadAt, error: ln?.error ? `Lanes status: ${ln.error}` : null, missing: Boolean(config.missing), jobs, done, active, machines, typical, samples, alerted,
     alertAfter: config.waitAlertMinutes * 60000 };
 }
 
